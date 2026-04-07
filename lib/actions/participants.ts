@@ -24,6 +24,26 @@ export async function addParticipant(
   return { id: data.id }
 }
 
+export async function updateParticipant(
+  participantId: string,
+  name: string
+): Promise<{ success: true } | { error: string }> {
+  const trimmed = name.trim()
+  if (!trimmed) return { error: 'Nama tidak boleh kosong.' }
+
+  const supabase = createClient()
+
+  const { error } = await supabase
+    .from('participants')
+    .update({ name: trimmed })
+    .eq('id', participantId)
+
+  if (error) return { error: error.message }
+
+  revalidatePath('/input')
+  return { success: true }
+}
+
 export async function removeParticipant(
   participantId: string
 ): Promise<{ success: true } | { error: string }> {

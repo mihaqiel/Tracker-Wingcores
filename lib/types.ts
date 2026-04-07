@@ -36,6 +36,14 @@ export type AccountEntry = {
   created_at: string
 }
 
+export type GuildMember = {
+  id: string
+  guild_id: string
+  position: number  // 1–30
+  name: string
+  created_at: string
+}
+
 export type WcClaim = {
   id: string
   participant_id: string

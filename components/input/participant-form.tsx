@@ -1,7 +1,7 @@
 'use client'
 
-import { useState, useTransition } from 'react'
-import { addParticipant, removeParticipant } from '@/lib/actions/participants'
+import { useState, useTransition, useRef } from 'react'
+import { addParticipant, removeParticipant, updateParticipant } from '@/lib/actions/participants'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { X } from 'lucide-react'
@@ -22,6 +22,9 @@ export function ParticipantForm({
   const [name, setName] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [isPending, startTransition] = useTransition()
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editingName, setEditingName] = useState('')
+  const editInputRef = useRef<HTMLInputElement>(null)
 
   function handleAdd(e: React.FormEvent) {
     e.preventDefault()
@@ -53,8 +56,62 @@ export function ParticipantForm({
     })
   }
 
+  function startEdit(p: Participant) {
+    if (disabled) return
+    setEditingId(p.id)
+    setEditingName(p.name)
+    setTimeout(() => editInputRef.current?.select(), 0)
+  }
+
+  function commitEdit(participantId: string) {
+    if (!editingName.trim()) {
+      setEditingId(null)
+      return
+    }
+    const original = participants.find((p) => p.id === participantId)
+    if (original && editingName.trim() === original.name) {
+      setEditingId(null)
+      return
+    }
+
+    startTransition(async () => {
+      const result = await updateParticipant(participantId, editingName.trim())
+      if ('error' in result) {
+        setError(result.error)
+        setEditingId(null)
+        return
+      }
+      setParticipants((prev) =>
+        prev.map((p) => (p.id === participantId ? { ...p, name: editingName.trim() } : p))
+      )
+      setEditingId(null)
+    })
+  }
+
+  function handleEditKeyDown(e: React.KeyboardEvent, participantId: string) {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      commitEdit(participantId)
+    } else if (e.key === 'Escape') {
+      setEditingId(null)
+    }
+  }
+
   return (
     <div className="space-y-3">
+      <div className="flex items-center justify-between">
+        <span className="text-xs text-muted-foreground">
+          {participants.length > 0
+            ? `${participants.length} peserta terdaftar`
+            : 'Belum ada peserta'}
+        </span>
+        {!disabled && participants.length > 0 && (
+          <span className="text-xs text-muted-foreground">
+            Klik dua kali nama untuk edit
+          </span>
+        )}
+      </div>
+
       {!disabled && (
         <form onSubmit={handleAdd} className="flex gap-2">
           <Input
@@ -71,17 +128,34 @@ export function ParticipantForm({
 
       {error && <p className="text-sm text-destructive">{error}</p>}
 
-      {participants.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Belum ada peserta.</p>
-      ) : (
+      {participants.length > 0 && (
         <div className="flex flex-wrap gap-2">
           {participants.map((p) => (
             <div
               key={p.id}
               className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-accent text-accent-foreground text-sm"
             >
-              <span>{p.name}</span>
-              {!disabled && (
+              {editingId === p.id ? (
+                <input
+                  ref={editInputRef}
+                  value={editingName}
+                  aria-label="Nama peserta"
+                  onChange={(e) => setEditingName(e.target.value)}
+                  onBlur={() => commitEdit(p.id)}
+                  onKeyDown={(e) => handleEditKeyDown(e, p.id)}
+                  className="bg-transparent outline-none w-28 text-sm"
+                  autoFocus
+                />
+              ) : (
+                <span
+                  onDoubleClick={() => startEdit(p)}
+                  className={disabled ? '' : 'cursor-text select-none'}
+                  title={disabled ? undefined : 'Klik dua kali untuk edit'}
+                >
+                  {p.name}
+                </span>
+              )}
+              {!disabled && editingId !== p.id && (
                 <button
                   type="button"
                   onClick={() => handleRemove(p.id)}

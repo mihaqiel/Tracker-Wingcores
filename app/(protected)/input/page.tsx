@@ -1,26 +1,32 @@
 import { createClient } from '@/lib/supabase/server'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Badge } from '@/components/ui/badge'
-import { Separator } from '@/components/ui/separator'
-import { PeriodForm } from '@/components/input/period-form'
+import { Calendar, Users } from 'lucide-react'
+import { PeriodToolbar } from '@/components/input/period-toolbar'
 import { ParticipantForm } from '@/components/input/participant-form'
 import { EntryTable } from '@/components/input/entry-table'
 import { ArchiveButton } from '@/components/input/archive-button'
+import { StatusChip } from '@/components/ui/status-chip'
+import { Badge } from '@/components/ui/badge'
 import type { Guild, PeriodWithGuild, Participant, AccountEntry } from '@/lib/types'
 
 interface InputPageProps {
-  searchParams: { periodId?: string }
+  searchParams: Promise<{ periodId?: string }>
 }
 
 export default async function InputPage({ searchParams }: InputPageProps) {
   const supabase = createClient()
-  const periodId = searchParams.periodId
+  const { periodId } = await searchParams
 
-  // Always fetch guilds for the create-period form
-  const { data: guilds } = await supabase
-    .from('guilds')
-    .select('*')
-    .order('name')
+  const [{ data: guilds }, { data: activePeriods }] = await Promise.all([
+    supabase.from('guilds').select('*').order('name'),
+    supabase
+      .from('periods')
+      .select('*, guilds(*)')
+      .eq('is_archived', false)
+      .order('created_at', { ascending: false }),
+  ])
+
+  const guildList = (guilds ?? []) as Guild[]
+  const hasGuilds = guildList.length > 0
 
   let period: PeriodWithGuild | null = null
   let participants: Participant[] = []
@@ -53,101 +59,122 @@ export default async function InputPage({ searchParams }: InputPageProps) {
 
   const totalWc = entries.reduce((sum, e) => sum + e.wc_value, 0)
   const isArchived = period?.is_archived ?? false
+  const share = participants.length > 0 ? Math.floor(totalWc / participants.length) : 0
 
   return (
-    <div className="max-w-3xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Input Period</h1>
-        <p className="text-sm text-muted-foreground">
-          Buat period baru, daftarkan peserta, dan input data akun harian.
-        </p>
-      </div>
-
-      {/* Section 1: Create / select period */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">1. Period</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {period ? (
-            <div className="space-y-3">
-              <div className="flex items-center gap-3">
-                <span className="font-medium">{period.guilds.name}</span>
-                <Badge variant="outline" className="font-mono text-xs">
-                  {period.schedule_label}
-                </Badge>
-                {isArchived && (
-                  <Badge variant="secondary">Diarsipkan</Badge>
-                )}
-              </div>
-              <p className="text-xs text-muted-foreground">
-                Untuk memilih period lain, buat period baru di bawah ini.
-              </p>
-              <Separator />
-              <PeriodForm guilds={guilds as Guild[]} />
-            </div>
-          ) : (
-            <PeriodForm guilds={guilds as Guild[]} />
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Section 2: Participants (only shown when period is selected) */}
-      {period && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">2. Peserta</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <ParticipantForm
-              periodId={period.id}
-              initialParticipants={participants}
-              disabled={isArchived}
-            />
-          </CardContent>
-        </Card>
+    <div className="flex flex-col h-full">
+      {/* Toolbar — only shown when guilds exist */}
+      {hasGuilds && (
+        <PeriodToolbar
+          guilds={guildList}
+          activePeriods={(activePeriods ?? []) as PeriodWithGuild[]}
+          selectedPeriod={period}
+        />
       )}
 
-      {/* Section 3: Daily account entries */}
-      {period && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">
-              3. Data Akun Harian
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
+      {/* Body */}
+      {!hasGuilds ? (
+        /* No guilds yet — guide user to /guilds first */
+        <div className="flex-1 flex items-center justify-center p-6">
+          <div className="text-center space-y-3 max-w-xs">
+            <div className="mx-auto h-10 w-10 rounded-full bg-muted/30 flex items-center justify-center">
+              <Users className="h-5 w-5 text-muted-foreground/50" />
+            </div>
+            <p className="font-medium text-sm">Belum ada guild</p>
+            <p className="text-xs text-muted-foreground">
+              Buat guild dan isi roster anggota terlebih dahulu sebelum membuat period.
+            </p>
+            <a
+              href="/guilds"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400 hover:text-emerald-300 transition-colors"
+            >
+              → Ke halaman Guild
+            </a>
+          </div>
+        </div>
+      ) : !period ? (
+        /* Guilds exist but no period selected */
+        <div className="flex-1 flex items-center justify-center p-6">
+          <div className="text-center space-y-2 max-w-xs">
+            <div className="mx-auto h-10 w-10 rounded-full bg-muted/30 flex items-center justify-center">
+              <Calendar className="h-5 w-5 text-muted-foreground/50" />
+            </div>
+            <p className="font-medium text-sm">Pilih atau buat period</p>
+            <p className="text-xs text-muted-foreground">
+              Gunakan toolbar di atas untuk memilih period aktif atau membuat period baru.
+            </p>
+          </div>
+        </div>
+      ) : (
+        /* Period selected — split panel */
+        <div
+          className="flex overflow-hidden"
+          style={{ height: 'calc(100vh - 8.5rem)' }}
+        >
+          {/* Left panel: entry table (day tabs) */}
+          <div className="flex-1 overflow-y-auto p-4 border-r min-w-0">
             <EntryTable
               periodId={period.id}
+              guildId={period.guild_id}
               initialEntries={entries}
               disabled={isArchived}
             />
-          </CardContent>
-        </Card>
-      )}
+          </div>
 
-      {/* Section 4: Archive */}
-      {period && !isArchived && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">4. Arsipkan Period</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            <p className="text-sm text-muted-foreground">
-              Total WC saat ini:{' '}
-              <span className="font-mono font-medium text-foreground">
-                {totalWc.toLocaleString()}
-              </span>
-              {' · '}
-              {participants.length} peserta
-            </p>
-            <ArchiveButton
-              periodId={period.id}
-              totalWc={totalWc}
-              participantCount={participants.length}
-            />
-          </CardContent>
-        </Card>
+          {/* Right panel: summary + peserta + archive */}
+          <div className="w-72 shrink-0 overflow-y-auto p-4 space-y-4">
+            {/* Period info */}
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-medium text-sm">{period.guilds.name}</span>
+              <Badge variant="outline" className="font-mono text-xs">
+                {period.schedule_label}
+              </Badge>
+              <StatusChip status={isArchived ? 'archived' : 'active'} />
+            </div>
+
+            {/* WC summary */}
+            <div className="rounded-lg bg-muted/20 border p-3 space-y-1">
+              <p className="text-[10px] text-muted-foreground uppercase tracking-widest">Total WC</p>
+              <p className="font-mono text-2xl font-semibold">
+                {totalWc > 0 ? totalWc.toLocaleString() : '—'}
+              </p>
+              {totalWc > 0 && participants.length > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  {participants.length} peserta · share{' '}
+                  <span className="font-mono font-medium text-foreground">
+                    {share.toLocaleString()}
+                  </span>
+                </p>
+              )}
+            </div>
+
+            {/* Participants */}
+            <div>
+              <p className="text-[10px] text-muted-foreground uppercase tracking-widest mb-2">
+                Peserta
+              </p>
+              <ParticipantForm
+                periodId={period.id}
+                initialParticipants={participants}
+                disabled={isArchived}
+              />
+            </div>
+
+            {/* Archive */}
+            {!isArchived && totalWc > 0 && (
+              <div className="pt-2 border-t">
+                <p className="text-[10px] text-muted-foreground uppercase tracking-widest mb-2">
+                  Arsipkan
+                </p>
+                <ArchiveButton
+                  periodId={period.id}
+                  totalWc={totalWc}
+                  participantCount={participants.length}
+                />
+              </div>
+            )}
+          </div>
+        </div>
       )}
     </div>
   )

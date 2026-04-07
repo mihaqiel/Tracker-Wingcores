@@ -1,38 +1,31 @@
 import { createClient } from '@/lib/supabase/server'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import { Badge } from '@/components/ui/badge'
+import { RekapClient } from '@/components/rekap/rekap-client'
 
 interface RekapPageProps {
-  searchParams: { week?: string }
+  searchParams: Promise<{ week?: string; guild?: string }>
 }
 
 export default async function RekapPage({ searchParams }: RekapPageProps) {
   const supabase = createClient()
+  const { week, guild: selectedGuildId } = await searchParams
 
-  // Get available week numbers
+  // Get available week numbers from archived periods
   const { data: allPeriods } = await supabase
     .from('periods')
     .select('week_number')
     .eq('is_archived', true)
     .order('week_number')
 
-  const weekNumbers = Array.from(new Set((allPeriods ?? []).map((p) => p.week_number))).sort(
-    (a, b) => b - a
-  )
+  const weekNumbers = Array.from(
+    new Set((allPeriods ?? []).map((p) => p.week_number))
+  ).sort((a, b) => b - a)
 
-  const selectedWeek = searchParams.week
-    ? parseInt(searchParams.week, 10)
-    : weekNumbers[0] ?? null
+  const selectedWeek = week ? parseInt(week, 10) : (weekNumbers[0] ?? null)
 
-  let rows: {
+  // Summary rows for selected week
+  type SummaryRow = {
     periodId: string
+    guildId: string
     guild: string
     label: string
     totalWc: number
@@ -40,17 +33,33 @@ export default async function RekapPage({ searchParams }: RekapPageProps) {
     participantCount: number
     share: number
     remainder: number
-  }[] = []
+  }
+  let summaryRows: SummaryRow[] = []
+
+  // Comparison data: per-member WC per period for a selected guild
+  type ComparisonPeriod = { periodId: string; label: string }
+  type ComparisonRow = { memberName: string; wcByPeriod: Record<string, number> }
+  let comparisonPeriods: ComparisonPeriod[] = []
+  let comparisonRows: ComparisonRow[] = []
+  let guildsInWeek: { id: string; name: string }[] = []
 
   if (selectedWeek !== null) {
     const { data: periods } = await supabase
       .from('periods')
-      .select('*, guilds(name)')
+      .select('*, guilds(id, name)')
       .eq('week_number', selectedWeek)
       .eq('is_archived', true)
       .order('period_number')
 
-    rows = await Promise.all(
+    // Collect unique guilds for the comparison filter
+    const guildMap = new Map<string, string>()
+    for (const p of periods ?? []) {
+      const g = p.guilds as { id: string; name: string }
+      guildMap.set(g.id, g.name)
+    }
+    guildsInWeek = Array.from(guildMap.entries()).map(([id, name]) => ({ id, name }))
+
+    summaryRows = await Promise.all(
       (periods ?? []).map(async (period) => {
         const [{ data: entries }, { data: participants }] = await Promise.all([
           supabase
@@ -68,10 +77,12 @@ export default async function RekapPage({ searchParams }: RekapPageProps) {
         const participantCount = (participants ?? []).length
         const share = participantCount > 0 ? Math.floor(totalWc / participantCount) : 0
         const remainder = participantCount > 0 ? totalWc % participantCount : 0
+        const g = period.guilds as { id: string; name: string }
 
         return {
           periodId: period.id,
-          guild: (period.guilds as { name: string }).name,
+          guildId: g.id,
+          guild: g.name,
           label: period.schedule_label,
           totalWc,
           totalWing,
@@ -81,9 +92,68 @@ export default async function RekapPage({ searchParams }: RekapPageProps) {
         }
       })
     )
+
+    // Build comparison data for the selected (or first) guild
+    const guildIdForComparison = selectedGuildId ?? guildsInWeek[0]?.id
+    if (guildIdForComparison) {
+      const guildPeriods = (periods ?? []).filter(
+        (p) => (p.guilds as { id: string }).id === guildIdForComparison
+      )
+      comparisonPeriods = guildPeriods.map((p) => ({
+        periodId: p.id,
+        label: p.schedule_label,
+      }))
+
+      // Fetch guild members (roster order) and entries for each period
+      const [{ data: members }, ...entriesResults] = await Promise.all([
+        supabase
+          .from('guild_members')
+          .select('position, name')
+          .eq('guild_id', guildIdForComparison)
+          .order('position'),
+        ...guildPeriods.map((p) =>
+          supabase
+            .from('account_entries')
+            .select('account_name, wc_value')
+            .eq('period_id', p.id)
+        ),
+      ])
+
+      // Build per-period WC map: periodId → { accountName → totalWc }
+      const periodWcMap = new Map<string, Map<string, number>>()
+      guildPeriods.forEach((p, i) => {
+        const periodEntries = entriesResults[i].data ?? []
+        const nameMap = new Map<string, number>()
+        for (const e of periodEntries) {
+          nameMap.set(e.account_name, (nameMap.get(e.account_name) ?? 0) + e.wc_value)
+        }
+        periodWcMap.set(p.id, nameMap)
+      })
+
+      // Rows from guild roster; fall back to union of entry names if no roster
+      const rosterNames = (members ?? []).map((m) => m.name)
+      const allNames = rosterNames.length > 0
+        ? rosterNames
+        : Array.from(
+            new Set(
+              Array.from(periodWcMap.values()).flatMap((m) => Array.from(m.keys()))
+            )
+          ).sort()
+
+      comparisonRows = allNames.map((name) => ({
+        memberName: name,
+        wcByPeriod: Object.fromEntries(
+          comparisonPeriods.map((cp) => [
+            cp.periodId,
+            periodWcMap.get(cp.periodId)?.get(name) ?? 0,
+          ])
+        ),
+      }))
+    }
   }
 
   return (
+    <div className="flex-1 overflow-y-auto p-6">
     <div className="max-w-4xl space-y-6">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">Rekap</h1>
@@ -92,77 +162,16 @@ export default async function RekapPage({ searchParams }: RekapPageProps) {
         </p>
       </div>
 
-      {/* Week filter */}
-      {weekNumbers.length > 0 && (
-        <div className="flex flex-wrap gap-2">
-          {weekNumbers.map((w) => (
-            <a
-              key={w}
-              href={`/rekap?week=${w}`}
-              className={`px-3 py-1 rounded-md text-sm border transition-colors ${
-                w === selectedWeek
-                  ? 'bg-primary text-primary-foreground border-primary'
-                  : 'border-border text-muted-foreground hover:text-foreground hover:bg-accent'
-              }`}
-            >
-              Minggu {w}
-            </a>
-          ))}
-        </div>
-      )}
-
-      {selectedWeek === null ? (
-        <p className="text-sm text-muted-foreground">
-          Belum ada period yang diarsipkan.
-        </p>
-      ) : rows.length === 0 ? (
-        <p className="text-sm text-muted-foreground">
-          Tidak ada data untuk Minggu {selectedWeek}.
-        </p>
-      ) : (
-        <div className="border rounded-md overflow-hidden">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Period</TableHead>
-                <TableHead>Guild</TableHead>
-                <TableHead className="text-right">Total WC</TableHead>
-                <TableHead className="text-right">Wing</TableHead>
-                <TableHead className="text-right">Peserta</TableHead>
-                <TableHead className="text-right">Share/orang</TableHead>
-                <TableHead className="text-right">Sisa</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((row) => (
-                <TableRow key={row.periodId}>
-                  <TableCell>
-                    <Badge variant="outline" className="font-mono text-xs">
-                      {row.label}
-                    </Badge>
-                  </TableCell>
-                  <TableCell>{row.guild}</TableCell>
-                  <TableCell className="text-right font-mono font-medium">
-                    {row.totalWc.toLocaleString()}
-                  </TableCell>
-                  <TableCell className="text-right font-mono">
-                    {row.totalWing}
-                  </TableCell>
-                  <TableCell className="text-right font-mono">
-                    {row.participantCount}
-                  </TableCell>
-                  <TableCell className="text-right font-mono font-semibold">
-                    {row.share.toLocaleString()}
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-muted-foreground">
-                    {row.remainder.toLocaleString()}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
-      )}
+      <RekapClient
+        weekNumbers={weekNumbers}
+        selectedWeek={selectedWeek}
+        summaryRows={summaryRows}
+        guildsInWeek={guildsInWeek}
+        selectedGuildId={selectedGuildId ?? guildsInWeek[0]?.id ?? null}
+        comparisonPeriods={comparisonPeriods}
+        comparisonRows={comparisonRows}
+      />
+    </div>
     </div>
   )
 }

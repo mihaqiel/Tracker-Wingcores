@@ -8,14 +8,14 @@ export async function upsertEntry(
   dayNumber: 1 | 2 | 3 | 4,
   wcValue: number,
   hasWing: boolean
-): Promise<{ success: true } | { error: string }> {
+): Promise<{ success: true; id: string } | { error: string }> {
   const trimmedName = accountName.trim()
   if (!trimmedName) return { error: 'Nama akun tidak boleh kosong.' }
   if (wcValue < 0) return { error: 'Nilai WC tidak boleh negatif.' }
 
   const supabase = createClient()
 
-  const { error } = await supabase.from('account_entries').upsert(
+  const { data, error } = await supabase.from('account_entries').upsert(
     {
       period_id: periodId,
       account_name: trimmedName,
@@ -24,10 +24,10 @@ export async function upsertEntry(
       has_wing: hasWing,
     },
     { onConflict: 'period_id,account_name,day_number' }
-  )
+  ).select('id').single()
 
   if (error) return { error: error.message }
-  return { success: true }
+  return { success: true, id: data.id }
 }
 
 export async function deleteEntry(

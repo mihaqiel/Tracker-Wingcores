@@ -35,6 +35,27 @@ export async function createPeriod(
     return { error: error.message }
   }
 
+  // Pre-populate account entries from guild roster (all 4 days, WC = 0)
+  const { data: members } = await supabase
+    .from('guild_members')
+    .select('position, name')
+    .eq('guild_id', guildId)
+    .order('position')
+
+  if (members && members.length > 0) {
+    const entries = members.flatMap((m) =>
+      ([1, 2, 3, 4] as const).map((day) => ({
+        period_id: data.id,
+        account_name: m.name,
+        day_number: day,
+        wc_value: 0,
+        has_wing: false,
+      }))
+    )
+    // Best-effort insert — ignore conflicts if entries somehow already exist
+    await supabase.from('account_entries').insert(entries)
+  }
+
   revalidatePath('/')
   return { id: data.id }
 }
