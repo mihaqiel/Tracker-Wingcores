@@ -1,6 +1,7 @@
 export type Guild = {
   id: string
   name: string
+  notes: string | null
   created_at: string
 }
 
@@ -12,6 +13,7 @@ export type Period = {
   schedule_label: string
   wc_remainder: number | null
   is_archived: boolean
+  notes: string | null
   created_at: string
 }
 
@@ -57,4 +59,48 @@ export type WcClaim = {
 export type WcClaimWithDetails = WcClaim & {
   participants: Participant
   periods: Period & { guilds: Guild }
+}
+
+export type AccountNote = {
+  id: string
+  period_id: string
+  account_name: string
+  notes: string
+}
+
+export interface ClaimGroup {
+  name: string
+  totalUnclaimed: number
+  claims: WcClaimWithDetails[]
+}
+
+export type ConsistencyRow = {
+  memberName: string
+  periodsParticipated: number
+  periodsAvailable: number
+  participationPct: number
+  totalWcEarned: number
+}
+
+export type RegisteredParticipant = {
+  id: string
+  name: string
+  notes: string | null
+  created_at: string
+}
+
+export interface ArsipClaim {
+  id: string
+  wc_amount: number
+  is_claimed: boolean
+  participants: { name: string } | null
+}
+
+export interface ArsipStat {
+  period: PeriodWithGuild
+  totalWc: number
+  totalWing: number
+  participantCount: number
+  share: number
+  claims: ArsipClaim[]
 }

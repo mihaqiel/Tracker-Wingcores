@@ -1,33 +1,47 @@
 'use client'
 
-import { Fragment, useState } from 'react'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { Fragment, useState, useTransition } from 'react'
+import { useRouter } from 'next/navigation'
+import { ChevronDown, ChevronRight, Loader2, RotateCcw } from 'lucide-react'
 import { StatusChip } from '@/components/ui/status-chip'
+import { Button } from '@/components/ui/button'
+import { updatePeriodNotes, unarchivePeriod } from '@/lib/actions/periods'
 import { cn } from '@/lib/utils'
-import type { PeriodWithGuild } from '@/lib/types'
-
-interface ArsipClaim {
-  id: string
-  wc_amount: number
-  is_claimed: boolean
-  participants: { name: string } | null
-}
-
-export interface ArsipStat {
-  period: PeriodWithGuild
-  totalWc: number
-  totalWing: number
-  participantCount: number
-  share: number
-  claims: ArsipClaim[]
-}
+export type { ArsipStat, ArsipClaim } from '@/lib/types'
+import type { ArsipStat } from '@/lib/types'
 
 interface ArsipTableProps {
   stats: ArsipStat[]
 }
 
 export function ArsipTable({ stats }: ArsipTableProps) {
+  const router = useRouter()
   const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [notesById, setNotesById] = useState<Record<string, string>>(() => {
+    const map: Record<string, string> = {}
+    for (const s of stats) map[s.period.id] = s.period.notes ?? ''
+    return map
+  })
+  const [notesSavingId, setNotesSavingId] = useState<string | null>(null)
+  const [restoringId, setRestoringId] = useState<string | null>(null)
+  const [, startTransition] = useTransition()
+
+  function saveNotes(periodId: string) {
+    setNotesSavingId(periodId)
+    startTransition(async () => {
+      await updatePeriodNotes(periodId, notesById[periodId] ?? '')
+      setNotesSavingId(null)
+    })
+  }
+
+  function handleRestore(periodId: string) {
+    setRestoringId(periodId)
+    startTransition(async () => {
+      await unarchivePeriod(periodId)
+      setRestoringId(null)
+      router.refresh()
+    })
+  }
 
   if (stats.length === 0) {
     return (
@@ -72,6 +86,7 @@ export function ArsipTable({ stats }: ArsipTableProps) {
             const claimedCount = claims.filter((c) => c.is_claimed).length
             const totalClaims = claims.length
             const allClaimed = totalClaims > 0 && claimedCount === totalClaims
+            const isRestoring = restoringId === period.id
 
             return (
               <Fragment key={period.id}>
@@ -119,7 +134,8 @@ export function ArsipTable({ stats }: ArsipTableProps) {
 
                 {isExpanded && (
                   <tr className="border-b bg-muted/5">
-                    <td colSpan={8} className="px-6 py-3">
+                    <td colSpan={8} className="px-6 py-3 space-y-3">
+                      {/* Claims sub-table */}
                       {claims.length === 0 ? (
                         <p className="text-xs text-muted-foreground py-1">
                           Tidak ada data klaim untuk period ini.
@@ -169,6 +185,52 @@ export function ArsipTable({ stats }: ArsipTableProps) {
                           )}
                         </table>
                       )}
+
+                      {/* Period notes */}
+                      <div className="pt-2 border-t border-border/50 space-y-1">
+                        <label className="text-xs text-muted-foreground">Catatan Period</label>
+                        <div className="flex gap-2 items-start">
+                          <textarea
+                            value={notesById[period.id] ?? ''}
+                            onChange={(e) =>
+                              setNotesById((prev) => ({ ...prev, [period.id]: e.target.value }))
+                            }
+                            rows={2}
+                            className="flex-1 rounded border bg-transparent px-2 py-1 text-xs resize-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                            placeholder="Catatan tentang period ini..."
+                          />
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => saveNotes(period.id)}
+                            disabled={notesSavingId === period.id}
+                            className="h-7 text-xs shrink-0"
+                          >
+                            {notesSavingId === period.id
+                              ? <Loader2 className="h-3 w-3 animate-spin" />
+                              : 'Simpan'}
+                          </Button>
+                        </div>
+                      </div>
+
+                      {/* Restore from archive */}
+                      <div className="pt-2 border-t border-border/50">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleRestore(period.id)}
+                          disabled={isRestoring}
+                          className="gap-1.5 h-7 text-xs text-amber-400 border-amber-500/30 hover:bg-amber-500/10"
+                        >
+                          {isRestoring
+                            ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            : <RotateCcw className="h-3.5 w-3.5" />}
+                          Kembalikan dari Arsip
+                        </Button>
+                        <p className="text-[10px] text-muted-foreground mt-1">
+                          Mengembalikan period ke aktif dan menghapus klaim yang sudah dibuat.
+                        </p>
+                      </div>
                     </td>
                   </tr>
                 )}

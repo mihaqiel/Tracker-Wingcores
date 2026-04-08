@@ -1,35 +1,53 @@
 'use client'
 
 import { useState, useTransition, useRef } from 'react'
-import { addParticipant, removeParticipant, updateParticipant } from '@/lib/actions/participants'
+import { useRouter } from 'next/navigation'
+import {
+  addParticipant,
+  removeParticipant,
+  updateParticipant,
+  fillFromRoster,
+  copyFromPreviousPeriod,
+} from '@/lib/actions/participants'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { X } from 'lucide-react'
+import { Users, Copy, Loader2, X } from 'lucide-react'
 import type { Participant } from '@/lib/types'
 
 interface ParticipantFormProps {
   periodId: string
+  guildId: string
   initialParticipants: Participant[]
+  registeredParticipants: { id: string; name: string }[]
   disabled?: boolean
 }
 
 export function ParticipantForm({
   periodId,
+  guildId,
   initialParticipants,
+  registeredParticipants,
   disabled,
 }: ParticipantFormProps) {
+  const router = useRouter()
   const [participants, setParticipants] = useState(initialParticipants)
   const [name, setName] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [bulkMessage, setBulkMessage] = useState<string | null>(null)
   const [isPending, startTransition] = useTransition()
+  const [bulkLoading, setBulkLoading] = useState<'roster' | 'copy' | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingName, setEditingName] = useState('')
   const editInputRef = useRef<HTMLInputElement>(null)
+
+  const availableNames = registeredParticipants.filter(
+    (rp) => !participants.some((p) => p.name === rp.name)
+  )
 
   function handleAdd(e: React.FormEvent) {
     e.preventDefault()
     if (!name.trim()) return
     setError(null)
+    setBulkMessage(null)
 
     startTransition(async () => {
       const result = await addParticipant(periodId, name.trim())
@@ -54,6 +72,36 @@ export function ParticipantForm({
       }
       setParticipants((prev) => prev.filter((p) => p.id !== participantId))
     })
+  }
+
+  async function handleFillFromRoster() {
+    setBulkLoading('roster')
+    setError(null)
+    setBulkMessage(null)
+    const result = await fillFromRoster(periodId, guildId)
+    setBulkLoading(null)
+    if ('error' in result) { setError(result.error); return }
+    if (result.addedCount === 0) {
+      setBulkMessage('Semua anggota roster sudah terdaftar.')
+    } else {
+      setBulkMessage(`${result.addedCount} peserta ditambahkan dari roster.`)
+      router.refresh()
+    }
+  }
+
+  async function handleCopyPrevious() {
+    setBulkLoading('copy')
+    setError(null)
+    setBulkMessage(null)
+    const result = await copyFromPreviousPeriod(periodId, guildId)
+    setBulkLoading(null)
+    if ('error' in result) { setError(result.error); return }
+    if (result.addedCount === 0) {
+      setBulkMessage('Tidak ada peserta baru dari period sebelumnya.')
+    } else {
+      setBulkMessage(`${result.addedCount} peserta disalin dari period sebelumnya.`)
+      router.refresh()
+    }
   }
 
   function startEdit(p: Participant) {
@@ -113,20 +161,73 @@ export function ParticipantForm({
       </div>
 
       {!disabled && (
-        <form onSubmit={handleAdd} className="flex gap-2">
-          <Input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Nama peserta"
-            className="max-w-xs"
-          />
-          <Button type="submit" size="sm" disabled={isPending || !name.trim()}>
-            Tambah
-          </Button>
-        </form>
+        <>
+          {/* Bulk fill buttons */}
+          <div className="flex gap-2 flex-wrap">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleFillFromRoster}
+              disabled={bulkLoading !== null || isPending}
+              className="gap-1.5 h-7 text-xs"
+            >
+              {bulkLoading === 'roster'
+                ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                : <Users className="h-3.5 w-3.5" />}
+              Isi dari Roster
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleCopyPrevious}
+              disabled={bulkLoading !== null || isPending}
+              className="gap-1.5 h-7 text-xs"
+            >
+              {bulkLoading === 'copy'
+                ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                : <Copy className="h-3.5 w-3.5" />}
+              Salin Periode Sebelumnya
+            </Button>
+          </div>
+
+          {/* Add from registered list */}
+          {availableNames.length > 0 ? (
+            <form onSubmit={handleAdd} className="flex gap-2">
+              <select
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="flex-1 max-w-xs h-9 rounded-md border border-input bg-background px-3 text-sm focus:outline-none focus:ring-1 focus:ring-ring"
+              >
+                <option value="">Pilih peserta...</option>
+                {availableNames.map((rp) => (
+                  <option key={rp.id} value={rp.name}>
+                    {rp.name}
+                  </option>
+                ))}
+              </select>
+              <Button type="submit" size="sm" disabled={isPending || !name}>
+                Tambah
+              </Button>
+            </form>
+          ) : participants.length > 0 ? (
+            <p className="text-xs text-muted-foreground">
+              Semua peserta terdaftar sudah ditambahkan.
+            </p>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              Belum ada peserta di daftar.{' '}
+              <a href="/peserta" className="text-emerald-400 hover:text-emerald-300 transition-colors">
+                Tambahkan di halaman Peserta.
+              </a>
+            </p>
+          )}
+        </>
       )}
 
       {error && <p className="text-sm text-destructive">{error}</p>}
+      {bulkMessage && <p className="text-xs text-emerald-400">{bulkMessage}</p>}
 
       {participants.length > 0 && (
         <div className="flex flex-wrap gap-2">

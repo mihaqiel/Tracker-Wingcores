@@ -1,5 +1,6 @@
 import { createClient } from '@/lib/supabase/server'
 import { RekapClient } from '@/components/rekap/rekap-client'
+import type { ConsistencyRow } from '@/lib/types'
 
 interface RekapPageProps {
   searchParams: Promise<{ week?: string; guild?: string }>
@@ -42,6 +43,7 @@ export default async function RekapPage({ searchParams }: RekapPageProps) {
   let comparisonPeriods: ComparisonPeriod[] = []
   let comparisonRows: ComparisonRow[] = []
   let guildsInWeek: { id: string; name: string }[] = []
+  let consistencyRows: ConsistencyRow[] = []
 
   if (selectedWeek !== null) {
     const { data: periods } = await supabase
@@ -149,19 +151,60 @@ export default async function RekapPage({ searchParams }: RekapPageProps) {
           ])
         ),
       }))
+
+      // ── Consistency tab data ──────────────────────────────────────────────
+      // All archived periods for this guild (across all weeks)
+      const { data: allGuildPeriods } = await supabase
+        .from('periods')
+        .select('id')
+        .eq('guild_id', guildIdForComparison)
+        .eq('is_archived', true)
+
+      const allGuildPeriodIds = (allGuildPeriods ?? []).map((p) => p.id)
+      const totalPeriodsAvailable = allGuildPeriodIds.length
+
+      if (totalPeriodsAvailable > 0 && rosterNames.length > 0) {
+        const [{ data: allParticipants }, { data: allClaims }] = await Promise.all([
+          supabase
+            .from('participants')
+            .select('name, period_id')
+            .in('period_id', allGuildPeriodIds),
+          supabase
+            .from('wc_claims')
+            .select('wc_amount, participants!inner(name)')
+            .in('period_id', allGuildPeriodIds),
+        ])
+
+        // name → Set of period_ids they appeared in
+        const nameParticipationMap = new Map<string, Set<string>>()
+        for (const p of (allParticipants ?? []) as { name: string; period_id: string }[]) {
+          if (!nameParticipationMap.has(p.name)) nameParticipationMap.set(p.name, new Set())
+          nameParticipationMap.get(p.name)!.add(p.period_id)
+        }
+
+        // name → total WC earned
+        const nameWcMap = new Map<string, number>()
+        for (const c of (allClaims ?? []) as unknown as { wc_amount: number; participants: { name: string } }[]) {
+          const n = c.participants.name
+          nameWcMap.set(n, (nameWcMap.get(n) ?? 0) + c.wc_amount)
+        }
+
+        consistencyRows = rosterNames.map((name) => {
+          const periodsParticipated = nameParticipationMap.get(name)?.size ?? 0
+          return {
+            memberName: name,
+            periodsParticipated,
+            periodsAvailable: totalPeriodsAvailable,
+            participationPct: Math.round((periodsParticipated / totalPeriodsAvailable) * 100),
+            totalWcEarned: nameWcMap.get(name) ?? 0,
+          }
+        }).sort((a, b) => b.participationPct - a.participationPct)
+      }
     }
   }
 
   return (
-    <div className="flex-1 overflow-y-auto p-6">
-    <div className="max-w-4xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Rekap</h1>
-        <p className="text-sm text-muted-foreground">
-          Total WC dan Wing per guild per period.
-        </p>
-      </div>
-
+    <div className="flex-1 overflow-hidden">
       <RekapClient
         weekNumbers={weekNumbers}
         selectedWeek={selectedWeek}
@@ -170,8 +213,8 @@ export default async function RekapPage({ searchParams }: RekapPageProps) {
         selectedGuildId={selectedGuildId ?? guildsInWeek[0]?.id ?? null}
         comparisonPeriods={comparisonPeriods}
         comparisonRows={comparisonRows}
+        consistencyRows={consistencyRows}
       />
-    </div>
     </div>
   )
 }

@@ -47,3 +47,58 @@ export async function updateGuild(
   revalidatePath('/rekap')
   return { success: true }
 }
+
+export async function deleteGuild(
+  id: string
+): Promise<{ success: true } | { error: string }> {
+  const supabase = createClient()
+
+  // periods.guild_id has no ON DELETE CASCADE, so manually cascade:
+  // 1. Fetch all period IDs for this guild
+  const { data: periodRows } = await supabase
+    .from('periods')
+    .select('id')
+    .eq('guild_id', id)
+
+  const periodIds = (periodRows ?? []).map((p) => p.id)
+
+  // 2. Delete periods → cascades to account_entries, participants → wc_claims, account_notes
+  if (periodIds.length > 0) {
+    const { error: periodsErr } = await supabase
+      .from('periods')
+      .delete()
+      .in('id', periodIds)
+    if (periodsErr) return { error: periodsErr.message }
+  }
+
+  // 3. Delete guild members
+  await supabase.from('guild_members').delete().eq('guild_id', id)
+
+  // 4. Delete guild
+  const { error } = await supabase.from('guilds').delete().eq('id', id)
+  if (error) return { error: error.message }
+
+  revalidatePath('/guilds')
+  revalidatePath('/input')
+  revalidatePath('/dashboard')
+  revalidatePath('/rekap')
+  revalidatePath('/claims')
+  return { success: true }
+}
+
+export async function updateGuildNotes(
+  id: string,
+  notes: string
+): Promise<{ success: true } | { error: string }> {
+  const supabase = createClient()
+
+  const { error } = await supabase
+    .from('guilds')
+    .update({ notes: notes.trim() || null })
+    .eq('id', id)
+
+  if (error) return { error: error.message }
+
+  revalidatePath('/guilds')
+  return { success: true }
+}

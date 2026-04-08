@@ -10,6 +10,7 @@ import type { PeriodWithGuild } from '@/lib/types'
 export default async function DashboardPage() {
   const supabase = createClient()
 
+  // Stage 1 — parallel: active periods + global counts
   const [
     { data: activePeriods },
     { count: guildCount },
@@ -19,52 +20,57 @@ export default async function DashboardPage() {
   ] = await Promise.all([
     supabase
       .from('periods')
-      .select('*, guilds(*)')
+      .select('id, guild_id, schedule_label, week_number, period_number, wc_remainder, is_archived, notes, created_at, guilds(id, name, notes, created_at)')
       .eq('is_archived', false)
       .order('created_at', { ascending: false }),
-    supabase
-      .from('guilds')
-      .select('*', { count: 'exact', head: true }),
-    supabase
-      .from('wc_claims')
-      .select('*', { count: 'exact', head: true })
-      .eq('is_claimed', false),
-    supabase
-      .from('guild_members')
-      .select('*', { count: 'exact', head: true }),
-    supabase
-      .from('account_entries')
-      .select('*', { count: 'exact', head: true }),
+    supabase.from('guilds').select('id', { count: 'exact', head: true }),
+    supabase.from('wc_claims').select('id', { count: 'exact', head: true }).eq('is_claimed', false),
+    supabase.from('guild_members').select('id', { count: 'exact', head: true }),
+    supabase.from('account_entries').select('id', { count: 'exact', head: true }),
   ])
 
-  // Per-period stats
-  const periodStats = await Promise.all(
-    (activePeriods ?? []).map(async (period: PeriodWithGuild) => {
-      const [{ data: entries }, { data: participants }] = await Promise.all([
-        supabase
-          .from('account_entries')
-          .select('wc_value')
-          .eq('period_id', period.id),
-        supabase
-          .from('participants')
-          .select('id')
-          .eq('period_id', period.id),
-      ])
+  const periodIds = (activePeriods ?? []).map((p) => p.id)
 
-      const totalWc = (entries ?? []).reduce((sum, e) => sum + (e.wc_value ?? 0), 0)
-      const participantCount = (participants ?? []).length
-      const share = participantCount > 0 ? Math.floor(totalWc / participantCount) : 0
+  // Stage 2 — bulk fetch for ALL periods at once (eliminates N+1)
+  const [{ data: allEntries }, { data: allParticipants }, { data: unclaimedClaims }] =
+    await Promise.all([
+      periodIds.length > 0
+        ? supabase
+            .from('account_entries')
+            .select('period_id, wc_value')
+            .in('period_id', periodIds)
+        : Promise.resolve({ data: [] as { period_id: string; wc_value: number }[] }),
+      periodIds.length > 0
+        ? supabase
+            .from('participants')
+            .select('period_id')
+            .in('period_id', periodIds)
+        : Promise.resolve({ data: [] as { period_id: string }[] }),
+      supabase
+        .from('wc_claims')
+        .select('wc_amount, participants(name)')
+        .eq('is_claimed', false),
+    ])
 
-      return { period, totalWc, participantCount, share }
-    })
-  )
+  // Stage 3 — derive per-period stats in JS (zero extra queries)
+  const wcByPeriod: Record<string, number> = {}
+  for (const e of allEntries ?? []) {
+    wcByPeriod[e.period_id] = (wcByPeriod[e.period_id] ?? 0) + e.wc_value
+  }
+
+  const participantCountByPeriod: Record<string, number> = {}
+  for (const p of allParticipants ?? []) {
+    participantCountByPeriod[p.period_id] = (participantCountByPeriod[p.period_id] ?? 0) + 1
+  }
+
+  const periodStats = ((activePeriods ?? []) as unknown as PeriodWithGuild[]).map((period) => {
+    const totalWc = wcByPeriod[period.id] ?? 0
+    const participantCount = participantCountByPeriod[period.id] ?? 0
+    const share = participantCount > 0 ? Math.floor(totalWc / participantCount) : 0
+    return { period, totalWc, participantCount, share }
+  })
 
   // Unclaimed WC grouped by participant name
-  const { data: unclaimedClaims } = await supabase
-    .from('wc_claims')
-    .select('wc_amount, participants(name)')
-    .eq('is_claimed', false)
-
   const unclaimedMap = new Map<string, number>()
   for (const claim of unclaimedClaims ?? []) {
     const name = (claim.participants as unknown as { name: string } | null)?.name
@@ -239,7 +245,7 @@ export default async function DashboardPage() {
           </h2>
           {unclaimedList.length > 0 && (
             <a
-              href="/claims"
+              href="/peserta"
               className="text-xs text-emerald-400 hover:text-emerald-300 transition-colors"
             >
               Lihat semua →
@@ -269,7 +275,7 @@ export default async function DashboardPage() {
                   <tr key={name} className="border-b last:border-0 hover:bg-muted/20 transition-colors">
                     <td className="px-4 py-2.5">
                       <a
-                        href="/claims"
+                        href="/peserta"
                         className="hover:text-emerald-400 transition-colors"
                       >
                         {name}

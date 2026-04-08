@@ -8,7 +8,7 @@ import {
   LayoutDashboard,
   Users,
   ClipboardList,
-  CheckSquare,
+  UserRound,
   BarChart2,
   Archive,
   LogOut,
@@ -20,7 +20,7 @@ const navItems = [
   { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { href: '/guilds', label: 'Guild', icon: Users },
   { href: '/input', label: 'Input', icon: ClipboardList },
-  { href: '/claims', label: 'Claims', icon: CheckSquare },
+  { href: '/peserta', label: 'Peserta', icon: UserRound },
   { href: '/rekap', label: 'Rekap', icon: BarChart2 },
   { href: '/arsip', label: 'Arsip', icon: Archive },
 ]

@@ -2,81 +2,105 @@
 
 import { useState, useTransition, useCallback, useRef } from 'react'
 import { upsertEntry, deleteEntry } from '@/lib/actions/entries'
+import { upsertAccountNote } from '@/lib/actions/account-notes'
 import { syncRosterFromEntries } from '@/lib/actions/guild-members'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { Switch } from '@/components/ui/switch'
 import { Button } from '@/components/ui/button'
-import { Plus, Trash2, Loader2, Check, Save } from 'lucide-react'
+import { Plus, Loader2, Check, Save, Trash2 } from 'lucide-react'
+import { cn } from '@/lib/utils'
 import type { AccountEntry } from '@/lib/types'
 
 const DEFAULT_ROW_COUNT = 30
 
-interface EntryRow {
-  id: string | null  // null = unsaved new row
-  accountName: string
+interface DayCell {
+  entryId: string | null
   wcValue: number
   hasWing: boolean
 }
 
+interface ExcelRow {
+  accountName: string
+  notes: string
+  days: { 1: DayCell; 2: DayCell; 3: DayCell; 4: DayCell }
+}
+
+type AccountNoteInit = { account_name: string; notes: string }
 type SaveState = 'idle' | 'saving' | 'saved' | 'error'
 type RosterSyncState = 'idle' | 'saving' | 'saved' | 'error'
 
-function buildRowsForDay(
-  entries: AccountEntry[],
-  day: 1 | 2 | 3 | 4
-): EntryRow[] {
-  const dayEntries = entries.filter((e) => e.day_number === day)
-  const saved: EntryRow[] = dayEntries.map((e) => ({
-    id: e.id,
-    accountName: e.account_name,
-    wcValue: e.wc_value,
-    hasWing: e.has_wing,
-  }))
-  // Pad up to DEFAULT_ROW_COUNT with empty rows
-  const padCount = Math.max(0, DEFAULT_ROW_COUNT - saved.length)
-  const empty: EntryRow[] = Array.from({ length: padCount }, () => ({
-    id: null,
-    accountName: '',
-    wcValue: 0,
-    hasWing: false,
-  }))
-  return [...saved, ...empty]
+function emptyCell(): DayCell {
+  return { entryId: null, wcValue: 0, hasWing: false }
+}
+
+function buildExcelRows(entries: AccountEntry[], notes: AccountNoteInit[]): ExcelRow[] {
+  const noteMap = new Map(notes.map((n) => [n.account_name, n.notes]))
+  const byName = new Map<string, ExcelRow>()
+
+  for (const e of entries) {
+    if (!byName.has(e.account_name)) {
+      byName.set(e.account_name, {
+        accountName: e.account_name,
+        notes: noteMap.get(e.account_name) ?? '',
+        days: { 1: emptyCell(), 2: emptyCell(), 3: emptyCell(), 4: emptyCell() },
+      })
+    }
+    const row = byName.get(e.account_name)!
+    row.days[e.day_number as 1 | 2 | 3 | 4] = {
+      entryId: e.id,
+      wcValue: e.wc_value,
+      hasWing: e.has_wing,
+    }
+  }
+
+  const result = Array.from(byName.values())
+  const padCount = Math.max(0, DEFAULT_ROW_COUNT - result.length)
+  for (let i = 0; i < padCount; i++) {
+    result.push({
+      accountName: '',
+      notes: '',
+      days: { 1: emptyCell(), 2: emptyCell(), 3: emptyCell(), 4: emptyCell() },
+    })
+  }
+  return result
+}
+
+function parseCellInput(raw: string): { wcValue: number; hasWing: boolean } {
+  const trimmed = raw.trim().toLowerCase()
+  if (trimmed === 'wing' || trimmed === 'w') return { wcValue: 0, hasWing: true }
+  const num = parseInt(raw.trim(), 10)
+  if (!isNaN(num) && num >= 0) return { wcValue: num, hasWing: false }
+  return { wcValue: 0, hasWing: false }
+}
+
+function formatCellValue(cell: DayCell): string {
+  if (cell.hasWing) return 'wing'
+  if (cell.wcValue > 0) return String(cell.wcValue)
+  return ''
 }
 
 interface EntryTableProps {
   periodId: string
   guildId: string
   initialEntries: AccountEntry[]
+  initialNotes?: AccountNoteInit[]
   disabled?: boolean
 }
 
-export function EntryTable({ periodId, guildId, initialEntries, disabled }: EntryTableProps) {
-  const days = [1, 2, 3, 4] as const
-
-  const [rowsByDay, setRowsByDay] = useState<Record<number, EntryRow[]>>(() => {
-    const map: Record<number, EntryRow[]> = {}
-    for (const day of days) {
-      map[day] = buildRowsForDay(initialEntries, day)
-    }
-    // Sync Day 1 account names to Days 2-4 for empty rows
-    const day1Rows = map[1] ?? []
-    for (const otherDay of [2, 3, 4] as const) {
-      const otherRows = map[otherDay] ?? []
-      map[otherDay] = otherRows.map((row, i) =>
-        !row.accountName && day1Rows[i]?.accountName
-          ? { ...row, accountName: day1Rows[i].accountName }
-          : row
-      )
-    }
-    return map
-  })
-
-  const [, startTransition] = useTransition()
+export function EntryTable({
+  periodId,
+  guildId,
+  initialEntries,
+  initialNotes = [],
+  disabled,
+}: EntryTableProps) {
+  const [rows, setRows] = useState<ExcelRow[]>(() =>
+    buildExcelRows(initialEntries, initialNotes)
+  )
+  const [editKey, setEditKey] = useState<string | null>(null)
+  const [editValue, setEditValue] = useState('')
   const [saveStates, setSaveStates] = useState<Record<string, SaveState>>({})
-  const [validationErrors, setValidationErrors] = useState<Record<string, string>>({})
   const [rosterSyncState, setRosterSyncState] = useState<RosterSyncState>('idle')
+  const [, startTransition] = useTransition()
 
-  // Ref grid for keyboard navigation: key = "${day}-${index}-name" | "${day}-${index}-wc"
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({})
 
   function setSaveState(key: string, state: SaveState) {
@@ -88,119 +112,133 @@ export function EntryTable({ periodId, guildId, initialEntries, disabled }: Entr
           if (next[key] === 'saved') delete next[key]
           return next
         })
-      }, 2000)
+      }, 1500)
     }
   }
 
-  function addRow(day: number) {
-    setRowsByDay((prev) => ({
+  function addRow() {
+    setRows((prev) => [
       ...prev,
-      [day]: [
-        ...(prev[day] ?? []),
-        { id: null, accountName: '', wcValue: 0, hasWing: false },
-      ],
-    }))
+      { accountName: '', notes: '', days: { 1: emptyCell(), 2: emptyCell(), 3: emptyCell(), 4: emptyCell() } },
+    ])
   }
 
-  function updateRow(day: number, index: number, patch: Partial<EntryRow>) {
-    setRowsByDay((prev) => {
-      const updated = { ...prev }
-      const rows = [...(updated[day] ?? [])]
-      rows[index] = { ...rows[index], ...patch }
-      updated[day] = rows
-
-      // Sync account name from Day 1 to Days 2-4 (only for empty rows)
-      if (day === 1 && 'accountName' in patch) {
-        for (const otherDay of [2, 3, 4] as const) {
-          const otherRows = [...(updated[otherDay] ?? [])]
-          if (otherRows[index] !== undefined && !otherRows[index].accountName) {
-            otherRows[index] = { ...otherRows[index], accountName: patch.accountName ?? '' }
-            updated[otherDay] = otherRows
-          }
-        }
-      }
-
-      return updated
-    })
-    // Clear validation error when account name is being filled
-    if ('accountName' in patch) {
-      setValidationErrors((prev) => {
-        const next = { ...prev }
-        delete next[`${day}-${index}`]
-        return next
+  function removeRow(rowIndex: number) {
+    const row = rows[rowIndex]
+    if (!row) return
+    const entryIds = ([1, 2, 3, 4] as const)
+      .map((d) => row.days[d].entryId)
+      .filter((id): id is string => id !== null)
+    if (entryIds.length > 0) {
+      startTransition(async () => {
+        await Promise.all(entryIds.map((id) => deleteEntry(id)))
       })
     }
+    setRows((prev) => prev.filter((_, i) => i !== rowIndex))
   }
 
-  const saveRow = useCallback(
-    (day: 1 | 2 | 3 | 4, index: number, overrides?: Partial<EntryRow>) => {
-      const row = { ...(rowsByDay[day]?.[index] ?? {}), ...overrides } as EntryRow
-      const key = `${day}-${index}`
+  const saveDayCell = useCallback(
+    (rowIndex: number, day: 1 | 2 | 3 | 4, parsed: { wcValue: number; hasWing: boolean }) => {
+      const row = rows[rowIndex]
+      if (!row) return
+      const cell = row.days[day]
+      const key = `${rowIndex}-day-${day}`
+      const { wcValue, hasWing } = parsed
 
-      // Skip truly empty rows (no name and no WC)
-      if (!row.accountName.trim() && row.wcValue === 0 && !row.hasWing) return
-
-      // Validate: need account name to save
-      if (!row.accountName.trim()) {
-        setValidationErrors((prev) => ({
-          ...prev,
-          [key]: 'Nama akun diperlukan',
-        }))
+      if (wcValue === 0 && !hasWing) {
+        if (cell.entryId) {
+          setSaveState(key, 'saving')
+          const idToDelete = cell.entryId
+          startTransition(async () => {
+            await deleteEntry(idToDelete)
+            setRows((prev) => {
+              const next = [...prev]
+              const r = { ...next[rowIndex] }
+              r.days = { ...r.days, [day]: emptyCell() }
+              next[rowIndex] = r
+              return next
+            })
+            setSaveState(key, 'saved')
+          })
+        }
         return
       }
 
+      if (!row.accountName.trim()) return
+
       setSaveState(key, 'saving')
       startTransition(async () => {
-        const result = await upsertEntry(
-          periodId,
-          row.accountName,
-          day,
-          row.wcValue,
-          row.hasWing
-        )
+        const result = await upsertEntry(periodId, row.accountName.trim(), day, wcValue, hasWing)
         if ('error' in result) {
           setSaveState(key, 'error')
-          setValidationErrors((prev) => ({ ...prev, [key]: result.error }))
           return
         }
-        // Update row id if newly saved
-        if (result.id) {
-          setRowsByDay((prev) => {
-            const rows = [...(prev[day] ?? [])]
-            if (rows[index]) rows[index] = { ...rows[index], id: result.id }
-            return { ...prev, [day]: rows }
-          })
-        }
-        setSaveState(key, 'saved')
-        setValidationErrors((prev) => {
-          const next = { ...prev }
-          delete next[key]
+        setRows((prev) => {
+          const next = [...prev]
+          const r = { ...next[rowIndex] }
+          r.days = { ...r.days, [day]: { entryId: result.id, wcValue, hasWing } }
+          next[rowIndex] = r
           return next
         })
+        setSaveState(key, 'saved')
       })
     },
-    [rowsByDay, periodId, startTransition]
+    [rows, periodId, startTransition]
   )
 
-  function removeRow(day: number, index: number) {
-    const row = rowsByDay[day]?.[index]
-    if (!row) return
+  function handleDayFocus(rowIndex: number, day: 1 | 2 | 3 | 4) {
+    const key = `${rowIndex}-day-${day}`
+    setEditKey(key)
+    setEditValue(formatCellValue(rows[rowIndex]?.days[day] ?? emptyCell()))
+  }
 
-    if (row.id) {
-      startTransition(async () => {
-        await deleteEntry(row.id!)
-      })
+  function handleDayBlur(rowIndex: number, day: 1 | 2 | 3 | 4) {
+    const parsed = parseCellInput(editValue)
+    setRows((prev) => {
+      const next = [...prev]
+      const r = { ...next[rowIndex] }
+      r.days = {
+        ...r.days,
+        [day]: { ...r.days[day], wcValue: parsed.wcValue, hasWing: parsed.hasWing },
+      }
+      next[rowIndex] = r
+      return next
+    })
+    setEditKey(null)
+    setEditValue('')
+    saveDayCell(rowIndex, day, parsed)
+  }
+
+  function handleNameBlur(rowIndex: number) {
+    const row = rows[rowIndex]
+    if (!row?.accountName.trim()) return
+    const days = [1, 2, 3, 4] as const
+    for (const day of days) {
+      const cell = row.days[day]
+      if (cell.wcValue > 0 || cell.hasWing) {
+        saveDayCell(rowIndex, day, { wcValue: cell.wcValue, hasWing: cell.hasWing })
+      }
     }
+  }
 
-    setRowsByDay((prev) => {
-      const rows = [...(prev[day] ?? [])]
-      rows.splice(index, 1)
-      return { ...prev, [day]: rows }
+  function handleNotesBlur(rowIndex: number) {
+    const row = rows[rowIndex]
+    if (!row?.accountName.trim()) return
+    const key = `${rowIndex}-notes`
+    setSaveState(key, 'saving')
+    const notesValue = row.notes
+    startTransition(async () => {
+      const result = await upsertAccountNote(periodId, row.accountName.trim(), notesValue)
+      if ('error' in result) {
+        setSaveState(key, 'error')
+        return
+      }
+      setSaveState(key, 'saved')
     })
   }
 
   function handleSaveRoster() {
-    const names = (rowsByDay[1] ?? []).map((r) => r.accountName)
+    const names = rows.map((r) => r.accountName).filter(Boolean)
     setRosterSyncState('saving')
     startTransition(async () => {
       const result = await syncRosterFromEntries(guildId, names)
@@ -214,201 +252,224 @@ export function EntryTable({ periodId, guildId, initialEntries, disabled }: Entr
     })
   }
 
-  function renderSaveIndicator(key: string) {
-    const state = saveStates[key]
-    if (state === 'saving') return <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
-    if (state === 'saved') return <Check className="h-3.5 w-3.5 text-green-500" />
-    return null
-  }
-
-  function makeNameKeyDown(day: number, index: number) {
-    return (e: React.KeyboardEvent<HTMLInputElement>) => {
-      if (e.key === 'Enter' || e.key === 'ArrowDown') {
-        e.preventDefault()
-        inputRefs.current[`${day}-${index + 1}-name`]?.focus()
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault()
-        inputRefs.current[`${day}-${index - 1}-name`]?.focus()
-      }
-    }
-  }
-
-  function makeWcKeyDown(day: number, index: number) {
-    return (e: React.KeyboardEvent<HTMLInputElement>) => {
-      if (e.key === 'Enter' || e.key === 'ArrowDown') {
-        e.preventDefault()
-        inputRefs.current[`${day}-${index + 1}-wc`]?.focus()
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault()
-        inputRefs.current[`${day}-${index - 1}-wc`]?.focus()
-      }
-    }
-  }
+  const days = [1, 2, 3, 4] as const
+  const dayTotals = days.map((day) => rows.reduce((sum, r) => sum + r.days[day].wcValue, 0))
+  const grandTotal = dayTotals.reduce((a, b) => a + b, 0)
 
   return (
-    <Tabs defaultValue="1">
-      <TabsList>
-        {days.map((d) => (
-          <TabsTrigger key={d} value={String(d)}>
-            Hari {d}
-          </TabsTrigger>
-        ))}
-      </TabsList>
+    <div className="space-y-3">
+      <div className="border rounded-md overflow-x-auto">
+        <table className="w-full text-sm" style={{ minWidth: '660px' }}>
+          <thead>
+            <tr className="border-b bg-muted/40">
+              <th className="text-left px-3 py-2 font-medium text-muted-foreground">Akun</th>
+              {days.map((day) => (
+                <th key={day} className="px-2 py-2 font-medium text-muted-foreground text-center whitespace-nowrap w-24">
+                  Hari {day}
+                </th>
+              ))}
+              <th className="text-left px-3 py-2 font-medium text-muted-foreground">Catatan</th>
+              {!disabled && <th className="px-2 py-2 w-8" />}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, rowIndex) => (
+              <tr key={rowIndex} className="border-b last:border-0 hover:bg-muted/5 group">
+                {/* Account name */}
+                <td className="px-3 py-1">
+                  {disabled ? (
+                    <span className="text-sm">
+                      {row.accountName || <span className="text-muted-foreground/40">—</span>}
+                    </span>
+                  ) : (
+                    <input
+                      ref={(el) => { inputRefs.current[`${rowIndex}-name`] = el }}
+                      value={row.accountName}
+                      onChange={(e) =>
+                        setRows((prev) => {
+                          const next = [...prev]
+                          next[rowIndex] = { ...next[rowIndex], accountName: e.target.value }
+                          return next
+                        })
+                      }
+                      onBlur={() => handleNameBlur(rowIndex)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === 'ArrowDown') {
+                          e.preventDefault()
+                          inputRefs.current[`${rowIndex + 1}-name`]?.focus()
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault()
+                          inputRefs.current[`${rowIndex - 1}-name`]?.focus()
+                        }
+                      }}
+                      placeholder={`akun ${rowIndex + 1}`}
+                      className="w-full h-7 text-sm bg-transparent outline-none placeholder:text-muted-foreground/30"
+                    />
+                  )}
+                </td>
 
-      {days.map((day) => {
-        const rows = rowsByDay[day] ?? []
-        const dayTotal = rows.reduce((sum, r) => sum + r.wcValue, 0)
+                {/* Day cells */}
+                {days.map((day) => {
+                  const cell = row.days[day]
+                  const key = `${rowIndex}-day-${day}`
+                  const isEditing = editKey === key
+                  const saveState = saveStates[key]
 
-        return (
-          <TabsContent key={day} value={String(day)} className="space-y-3">
-            <div className="border rounded-md overflow-hidden">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b bg-muted/40">
-                    <th className="text-left px-3 py-2 font-medium text-muted-foreground w-full">
-                      Akun
-                    </th>
-                    <th className="px-3 py-2 font-medium text-muted-foreground whitespace-nowrap">
-                      WC
-                    </th>
-                    <th className="px-3 py-2 font-medium text-muted-foreground">
-                      Wing
-                    </th>
-                    <th className="px-3 py-2 w-10" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((row, index) => {
-                    const key = `${day}-${index}`
-                    const valError = validationErrors[key]
-                    return (
-                      <tr
-                        key={index}
-                        className={`border-b last:border-0 ${valError ? 'bg-destructive/5' : ''}`}
-                      >
-                        <td className="px-3 py-1.5">
-                          {disabled ? (
-                            <span>{row.accountName || <span className="text-muted-foreground/40">—</span>}</span>
-                          ) : (
-                            <div>
-                              <input
-                                ref={(el) => { inputRefs.current[`${day}-${index}-name`] = el }}
-                                value={row.accountName}
-                                onChange={(e) =>
-                                  updateRow(day, index, { accountName: e.target.value })
-                                }
-                                onBlur={() => saveRow(day, index)}
-                                onKeyDown={makeNameKeyDown(day, index)}
-                                placeholder={`akun ${index + 1}`}
-                                className="w-full h-8 text-sm bg-transparent outline-none px-0 placeholder:text-muted-foreground/40"
-                              />
-                              {valError && (
-                                <p className="text-xs text-destructive mt-0.5">{valError}</p>
-                              )}
-                            </div>
+                  return (
+                    <td key={day} className="px-1 py-1">
+                      {disabled ? (
+                        <div
+                          className={cn(
+                            'h-7 w-20 mx-auto flex items-center justify-center rounded text-xs font-mono',
+                            cell.hasWing
+                              ? 'bg-red-500/15 text-red-400'
+                              : cell.wcValue > 0
+                              ? 'bg-blue-400/10 text-blue-200'
+                              : 'text-muted-foreground/30'
                           )}
-                        </td>
-                        <td className="px-3 py-1.5">
-                          {disabled ? (
-                            <span className="font-mono">{row.wcValue || '—'}</span>
-                          ) : (
-                            <input
-                              ref={(el) => { inputRefs.current[`${day}-${index}-wc`] = el }}
-                              type="number"
-                              min={0}
-                              value={row.wcValue || ''}
-                              placeholder="0"
-                              onChange={(e) =>
-                                updateRow(day, index, {
-                                  wcValue: parseInt(e.target.value, 10) || 0,
-                                })
-                              }
-                              onBlur={() => saveRow(day, index)}
-                              onKeyDown={makeWcKeyDown(day, index)}
-                              className="w-24 h-8 font-mono text-sm bg-transparent outline-none px-0 placeholder:text-muted-foreground/40"
-                            />
-                          )}
-                        </td>
-                        <td className="px-3 py-1.5">
-                          <Switch
-                            checked={row.hasWing}
-                            onCheckedChange={(checked) => {
-                              updateRow(day, index, { hasWing: checked })
-                              if (!disabled) {
-                                saveRow(day, index, { hasWing: checked })
+                        >
+                          {cell.hasWing ? 'wing' : cell.wcValue > 0 ? cell.wcValue.toLocaleString() : '—'}
+                        </div>
+                      ) : (
+                        <div className="relative w-20 mx-auto">
+                          <input
+                            ref={(el) => { inputRefs.current[key] = el }}
+                            value={isEditing ? editValue : formatCellValue(cell)}
+                            onFocus={() => handleDayFocus(rowIndex, day)}
+                            onChange={(e) => {
+                              if (isEditing) setEditValue(e.target.value)
+                            }}
+                            onBlur={() => handleDayBlur(rowIndex, day)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === 'ArrowDown') {
+                                e.preventDefault()
+                                inputRefs.current[`${rowIndex + 1}-day-${day}`]?.focus()
+                              } else if (e.key === 'ArrowUp') {
+                                e.preventDefault()
+                                inputRefs.current[`${rowIndex - 1}-day-${day}`]?.focus()
+                              } else if (e.key === 'ArrowLeft' && day > 1) {
+                                e.preventDefault()
+                                inputRefs.current[`${rowIndex}-day-${(day - 1) as 1 | 2 | 3}`]?.focus()
+                              } else if (e.key === 'ArrowRight' && day < 4) {
+                                e.preventDefault()
+                                inputRefs.current[`${rowIndex}-day-${(day + 1) as 2 | 3 | 4}`]?.focus()
                               }
                             }}
-                            disabled={disabled}
-                          />
-                        </td>
-                        <td className="px-3 py-1.5">
-                          <div className="flex items-center justify-end gap-1.5">
-                            {!disabled && renderSaveIndicator(key)}
-                            {!disabled && (
-                              <button
-                                type="button"
-                                onClick={() => removeRow(day, index)}
-                                className="text-muted-foreground hover:text-destructive transition-colors"
-                                aria-label="Hapus baris"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
+                            placeholder="—"
+                            className={cn(
+                              'w-full h-7 px-2 text-sm font-mono text-center rounded outline-none placeholder:text-muted-foreground/20 transition-colors',
+                              isEditing
+                                ? 'bg-muted/30 ring-1 ring-ring'
+                                : cell.hasWing
+                                ? 'bg-red-500/15 text-red-400'
+                                : cell.wcValue > 0
+                                ? 'bg-blue-400/10 text-blue-200'
+                                : 'hover:bg-muted/15'
                             )}
-                          </div>
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-                {dayTotal > 0 && (
-                  <tfoot>
-                    <tr className="border-t bg-muted/30">
-                      <td className="px-3 py-1.5 text-xs font-medium text-muted-foreground">
-                        Total
-                      </td>
-                      <td className="px-3 py-1.5 text-right font-mono font-semibold text-sm">
-                        {dayTotal.toLocaleString()}
-                      </td>
-                      <td colSpan={2} />
-                    </tr>
-                  </tfoot>
-                )}
-              </table>
-            </div>
+                          />
+                          {saveState === 'saving' && (
+                            <Loader2 className="absolute -right-4 top-2 h-3 w-3 animate-spin text-muted-foreground" />
+                          )}
+                          {saveState === 'saved' && (
+                            <Check className="absolute -right-4 top-2 h-3 w-3 text-green-500" />
+                          )}
+                        </div>
+                      )}
+                    </td>
+                  )
+                })}
 
-            {!disabled && (
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => addRow(day)}
-                  className="gap-1.5"
-                >
-                  <Plus className="h-4 w-4" />
-                  Tambah Akun
-                </Button>
-                {day === 1 && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={handleSaveRoster}
-                    disabled={rosterSyncState === 'saving'}
-                    className="gap-1.5 text-muted-foreground hover:text-foreground"
-                  >
-                    {rosterSyncState === 'saving' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    {rosterSyncState === 'saved' && <Check className="h-3.5 w-3.5 text-green-500" />}
-                    {rosterSyncState === 'error' && <span className="text-destructive text-xs">Gagal</span>}
-                    {rosterSyncState === 'idle' && <Save className="h-3.5 w-3.5" />}
-                    Simpan ke Roster
-                  </Button>
+                {/* Notes */}
+                <td className="px-3 py-1">
+                  {disabled ? (
+                    <span className="text-xs text-muted-foreground">{row.notes}</span>
+                  ) : (
+                    <div className="relative">
+                      <input
+                        ref={(el) => { inputRefs.current[`${rowIndex}-notes`] = el }}
+                        value={row.notes}
+                        onChange={(e) =>
+                          setRows((prev) => {
+                            const next = [...prev]
+                            next[rowIndex] = { ...next[rowIndex], notes: e.target.value }
+                            return next
+                          })
+                        }
+                        onBlur={() => handleNotesBlur(rowIndex)}
+                        placeholder="catatan..."
+                        className="w-full h-7 text-xs bg-transparent outline-none placeholder:text-muted-foreground/30"
+                      />
+                      {saveStates[`${rowIndex}-notes`] === 'saving' && (
+                        <Loader2 className="absolute right-0 top-2 h-3 w-3 animate-spin text-muted-foreground" />
+                      )}
+                      {saveStates[`${rowIndex}-notes`] === 'saved' && (
+                        <Check className="absolute right-0 top-2 h-3 w-3 text-green-500" />
+                      )}
+                    </div>
+                  )}
+                </td>
+
+                {/* Delete */}
+                {!disabled && (
+                  <td className="px-2 py-1">
+                    <button
+                      type="button"
+                      onClick={() => removeRow(rowIndex)}
+                      className="text-muted-foreground/30 hover:text-destructive transition-colors opacity-0 group-hover:opacity-100"
+                      aria-label="Hapus baris"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </td>
                 )}
-              </div>
-            )}
-          </TabsContent>
-        )
-      })}
-    </Tabs>
+              </tr>
+            ))}
+          </tbody>
+          {grandTotal > 0 && (
+            <tfoot>
+              <tr className="border-t bg-muted/30">
+                <td className="px-3 py-1.5 text-xs font-medium text-muted-foreground">Total</td>
+                {days.map((day, i) => (
+                  <td key={day} className="px-1 py-1.5 text-center font-mono text-xs font-semibold">
+                    {dayTotals[i] > 0 ? (
+                      <span className="text-blue-200">{dayTotals[i].toLocaleString()}</span>
+                    ) : (
+                      <span className="text-muted-foreground/40">—</span>
+                    )}
+                  </td>
+                ))}
+                <td className="px-3 py-1.5 text-xs font-mono font-bold text-emerald-400">
+                  {grandTotal.toLocaleString()} WC
+                </td>
+                {!disabled && <td />}
+              </tr>
+            </tfoot>
+          )}
+        </table>
+      </div>
+
+      {!disabled && (
+        <div className="flex items-center gap-2">
+          <Button type="button" variant="outline" size="sm" onClick={addRow} className="gap-1.5">
+            <Plus className="h-4 w-4" />
+            Tambah Akun
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={handleSaveRoster}
+            disabled={rosterSyncState === 'saving'}
+            className="gap-1.5 text-muted-foreground hover:text-foreground"
+          >
+            {rosterSyncState === 'saving' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            {rosterSyncState === 'saved' && <Check className="h-3.5 w-3.5 text-green-500" />}
+            {rosterSyncState === 'error' && <span className="text-destructive text-xs">Gagal</span>}
+            {rosterSyncState === 'idle' && <Save className="h-3.5 w-3.5" />}
+            Simpan ke Roster
+          </Button>
+        </div>
+      )}
+    </div>
   )
 }

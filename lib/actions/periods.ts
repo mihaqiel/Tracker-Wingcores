@@ -140,3 +140,56 @@ export async function archivePeriod(
   revalidatePath('/input')
   return { success: true }
 }
+
+export async function updatePeriodNotes(
+  periodId: string,
+  notes: string
+): Promise<{ success: true } | { error: string }> {
+  const supabase = createClient()
+
+  const { error } = await supabase
+    .from('periods')
+    .update({ notes: notes.trim() || null })
+    .eq('id', periodId)
+
+  if (error) return { error: error.message }
+
+  revalidatePath('/arsip')
+  return { success: true }
+}
+
+export async function unarchivePeriod(
+  periodId: string
+): Promise<{ success: true } | { error: string }> {
+  const supabase = createClient()
+
+  const { data: period, error: pErr } = await supabase
+    .from('periods')
+    .select('id, is_archived')
+    .eq('id', periodId)
+    .single()
+
+  if (pErr || !period) return { error: 'Period tidak ditemukan.' }
+  if (!period.is_archived) return { error: 'Period belum diarsipkan.' }
+
+  // Delete claims first (they reference participants which reference this period)
+  const { error: deleteErr } = await supabase
+    .from('wc_claims')
+    .delete()
+    .eq('period_id', periodId)
+
+  if (deleteErr) return { error: deleteErr.message }
+
+  const { error: updateErr } = await supabase
+    .from('periods')
+    .update({ is_archived: false, wc_remainder: null })
+    .eq('id', periodId)
+
+  if (updateErr) return { error: updateErr.message }
+
+  revalidatePath('/arsip')
+  revalidatePath('/claims')
+  revalidatePath('/input')
+  revalidatePath('/')
+  return { success: true }
+}
